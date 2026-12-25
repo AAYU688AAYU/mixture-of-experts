@@ -1,0 +1,17 @@
+# Datasets & caches
+experiments/data/
+*.bin
+*.pt
+*.pth
+*.ckpt
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# OS / Editor
+.DS_Store
+.ipynb_checkpoints/
