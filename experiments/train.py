@@ -145,6 +145,8 @@ def main():
     parser.add_argument("--weight-decay", type=float, default=0.1)
     parser.add_argument("--grad-clip", type=float, default=1.0)
     parser.add_argument("--log-interval", type=int, default=50)
+    parser.add_argument("--ckpt-dir", type=str, default=os.path.join(os.path.dirname(__file__), "checkpoints"))
+    parser.add_argument("--no-resume", action="store_true")
     args = parser.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -231,12 +233,36 @@ def main():
 
     t_start = time.time()
     t_log = t_start
+    elapsed_prior = 0.0
+    start_step = 0
     running_lm = 0.0
     running_aux = 0.0
     model.reset_telemetry()
+
+    os.makedirs(args.ckpt_dir, exist_ok=True)
+    ckpt_path = os.path.join(args.ckpt_dir, f"{args.name}.pt")
+    if (not args.no_resume) and os.path.exists(ckpt_path):
+        print(f"Resuming from checkpoint: {ckpt_path}", flush=True)
+        ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+        model.load_state_dict(ckpt["model"])
+        optimizer.load_state_dict(ckpt["optimizer"])
+        start_step = ckpt["step"]
+        history = ckpt["history"]
+        elapsed_prior = ckpt.get("elapsed_sec", 0.0)
+        if "train_rng_state" in ckpt:
+            train_batcher.rng.bit_generator.state = ckpt["train_rng_state"]
+        if "torch_rng_state" in ckpt:
+            torch.set_rng_state(ckpt["torch_rng_state"].cpu())
+        for blk, tel in zip(model.blocks, ckpt.get("telemetry", [])):
+            if blk.is_moe and tel is not None:
+                blk.ffn.accum_load.copy_(tel["accum_load"].to(device))
+                blk.ffn.accum_imp.copy_(tel["accum_imp"].to(device))
+                blk.ffn.accum_steps = tel["accum_steps"]
+        print(f"  Resumed at step {start_step}/{args.max_steps} (prior elapsed {elapsed_prior:.1f}s)", flush=True)
+
     model.train()
 
-    for step in range(args.max_steps):
+    for step in range(start_step, args.max_steps):
         lr = get_lr(step, args.max_steps, args.warmup_steps, args.lr, args.min_lr)
         for pg in optimizer.param_groups:
             pg["lr"] = lr
@@ -297,13 +323,36 @@ def main():
             history["val_loss"].append(round(val_loss, 4))
             history["val_ppl"].append(round(val_ppl, 2))
             print(f"  [VAL] step {step+1:4d} | val_loss={val_loss:.4f} | val_ppl={val_ppl:.2f}", flush=True)
+            # Save resumable checkpoint (skip final step since we write JSON right after)
+            if (step + 1) < args.max_steps:
+                telemetry = []
+                for blk in model.blocks:
+                    if blk.is_moe:
+                        telemetry.append({
+                            "accum_load": blk.ffn.accum_load.detach().cpu(),
+                            "accum_imp": blk.ffn.accum_imp.detach().cpu(),
+                            "accum_steps": blk.ffn.accum_steps,
+                        })
+                    else:
+                        telemetry.append(None)
+                torch.save({
+                    "step": step + 1,
+                    "model": model.state_dict(),
+                    "optimizer": optimizer.state_dict(),
+                    "history": history,
+                    "elapsed_sec": elapsed_prior + (time.time() - t_start),
+                    "train_rng_state": train_batcher.rng.bit_generator.state,
+                    "torch_rng_state": torch.get_rng_state(),
+                    "telemetry": telemetry,
+                }, ckpt_path)
+                print(f"  [CKPT] saved {ckpt_path} at step {step+1}", flush=True)
 
     # Final routing telemetry from full training window
     routing_summary = model.get_routing_summary()
 
     # Final test evaluation (deterministic full pass up to test_batches)
     test_loss, test_ppl = evaluate(model, test_batcher, args.batch_size, args.test_batches, amp_dtype)
-    total_time = time.time() - t_start
+    total_time = elapsed_prior + (time.time() - t_start)
     print(
         f"==> DONE {args.name} | test_loss={test_loss:.4f} | test_ppl={test_ppl:.2f} | "
         f"time={total_time:.1f}s | max/mean_load={routing_summary.get('max_mean_load_ratio', 0):.2f} | "
@@ -329,6 +378,9 @@ def main():
     with open(out_path, "w") as f:
         json.dump(result, f, indent=2)
     print(f"Saved result to {out_path}", flush=True)
+    if os.path.exists(ckpt_path):
+        os.remove(ckpt_path)
+        print(f"Cleaned up checkpoint {ckpt_path}", flush=True)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,308 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+% Standard Overleaf-compatible packages
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{xcolor}
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}{Corollary}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+\usepackage{balance}
+
+\begin{document}
+
+\title{Sparsity Scaling, Representation Anisotropy, and Auxiliary-Loss-Free Routing Dynamics in Small Transformer-MoE Models}
+
+\author{
+\IEEEauthorblockN{Gulshan Kumar}
+\IEEEauthorblockA{
+Independent Researcher, Bihar, India\\
+Email: aayusharma2828@gmail.com \enspace|\enspace Phone: +91 9334173081\\
+Code \& Raw Telemetry Logs: \url{https://github.com/AAYU688AAYU/mixture-of-experts}
+}
+}
+
+\maketitle
+
+\begin{abstract}
+We benchmark sparse Mixture-of-Experts (MoE) routing in a 6-layer Transformer on WikiText-103 (4.92M tokens, 17.6M--18.0M active parameters). We fix a softmax-ordering bug in \texttt{davidmrau/mixture-of-experts} and add a padded \texttt{torch.bmm} kernel ($33.6\times$ faster at $N=128$). Under Noisy Top-2 routing, $N=8$ beats a dense baseline by 9.99 test PPL (231.35 vs.\ 241.34), while $N \in \{32, 64, 128\}$ degrade monotonically (246.61, 261.36, 285.06) from data starvation and a $4.4\times$ higher peak auxiliary loss. Dropping the auxiliary loss at $N=64$ collapses load ($18.16\times$) yet lowers test PPL by 14.95 points (246.41). Residual scaling ($1/\sqrt{2L}$) counters deep-layer anisotropy ($\cos_{\mathrm{mean}}=0.932$), yielding 0\,/\,762 dead experts at step~0. Parameter-matched DeepSeek-MoE/V3 achieves 204.48 test PPL ($-56.88$ vs.\ Shazeer $N=64$, $2.01\times$ load).
+\end{abstract}
+
+\begin{IEEEkeywords}
+Conditional computation, Mixture-of-Experts, sparse routing, auxiliary-loss-free load balancing, representation anisotropy, Transformer language modeling.
+\end{IEEEkeywords}
+
+% ==========================================================================
+\section{Introduction}
+% ==========================================================================
+Dense language models improve reliably as parameter count and training tokens grow, because every weight updates on every example. The catch is compute: doubling both model width and data volume pushes training cost up superlinearly. Sparse Mixture-of-Experts (MoE) layers avoid paying that full cost per token by activating only a small slice of the feed-forward block for each input position.
+
+Shazeer \textit{et al.}~\cite{shazeer2017} brought sparse routing to large sequence models with Noisy Top-$K$ gating over $N$ feed-forward experts. On their 100-billion-word news benchmark at roughly 8M--9.7M ops per timestep, test perplexity fell steadily through 65{,}536 experts (68.9B parameters, 28.9 PPL) and then ticked back up to 29.2 PPL at 131{,}072 experts (137.7B parameters; Table~8 of~\cite{shazeer2017}). Later Transformer MoE designs, notably DeepSeekMoE~\cite{dai2024deepseekmoe} and DeepSeek-V3~\cite{wang2024auxfree,deepseekv3}, changed three parts of that recipe: adding always-on shared experts for frequent patterns, splitting routed experts into smaller pieces with larger $k$, and dropping auxiliary balancing losses in favor of post-step bias adjustments.
+
+Running clean comparisons of these ideas on a single workstation still runs into two practical snags:
+\begin{enumerate}
+    \item \textit{Code drift and slow dispatch:} Popular teaching repos differ slightly from the pre-softmax math in~\cite{shazeer2017} and iterate through experts one by one in Python, spending most wall time in kernel launch overhead.
+    \item \textit{Mixed failure modes under small budgets:} When $N$ grows while the token count stays fixed, perplexity can worsen from empty experts, from starved experts, or from noisy balancing gradients. Auxiliary-loss-free routers also behave differently in shallow versus deep Transformer blocks, for reasons that are easy to miss without layer-wise logging.
+\end{enumerate}
+
+In this paper, we compare dense, Shazeer-2017, and DeepSeek-MoE/V3 layers on WikiText-103~\cite{merity2017wikitext} with matched active compute. We report four concrete outcomes:
+\begin{itemize}
+    \item \textbf{Audited gating and fast dispatch:} We fix a pre-/post-softmax mismatch in \texttt{davidmrau/mixture-of-experts}~\cite{rau2019moe} to match Equations~(3)--(9) of~\cite{shazeer2017}, and replace the sequential loop with a padded \texttt{torch.bmm} kernel ($33.6\times$ faster per layer at $N=128$ on Apple M5 MPS).
+    \item \textbf{Small-scale replication of over-sparsity:} At 17.6M--18.0M active parameters, $N=8$ beats the dense baseline by 9.99 test PPL, while $N \in \{32, 64, 128\}$ degrade monotonically to 285.06 even with zero dead experts. Removing $\mathrm{CV}^2$ penalties at $N=64$ causes $18.16\times$ load collapse yet improves test PPL by 14.95 points.
+    \item \textbf{Root cause of early loss-free collapse:} Deeper layers drift into a narrow directional cone ($\cos_{\mathrm{mean}} = 0.932$ at Layer~5), shrinking token-specific score spread until bias updates overshoot. Adding $1/\sqrt{2L}$ residual scaling keeps all 762 routed experts active at initialization.
+    \item \textbf{Complete 7-model benchmark logs:} We release full 600-step trajectories across dense, Shazeer $N \in \{8, 32, 64, 128\}$, no-loss collapse, and a parameter-matched 115.31M-parameter DeepSeek-MoE/V3 model (204.48 test PPL).
+\end{itemize}
+
+% ==========================================================================
+\section{Related Work}
+% ==========================================================================
+
+\subsection{Foundations of Mixtures of Experts}
+Jacobs \textit{et al.}~\cite{jacobs1991} introduced the adaptive mixture-of-experts framework, pairing multiple local predictor networks with a learned gating module that partitions input space softly. Jordan and Jacobs~\cite{jordan1994} extended this setup into tree-structured hierarchical mixtures trained with the expectation-maximization algorithm. Later studies swapped in a range of base learners beyond standard neural networks, including support vector machines~\cite{collobert2002}, Gaussian processes~\cite{tresp2001}, infinite Gaussian process mixtures~\cite{rasmussen2002}, and Dirichlet process mixtures~\cite{shahbaba2009}. Researchers also explored domain-specific structures, such as hierarchical classification experts~\cite{yao2009}, sequential expert addition for lifelong learning~\cite{aljundi2016}, and post-hoc gating over pre-trained translation ensembles~\cite{garmash2016}. In all of those early designs, the mixture formed the entire top-level model rather than a repeatable layer inside a deep backbone.
+
+\subsection{Conditional Computation and Deep Sparse Routing}
+Moving experts inside deep networks began with Eigen \textit{et al.}~\cite{eigen2013}, who stacked two MoE modules with separate routers and noted that making gates sparse could save compute. In parallel, several conditional computation methods selectively turned network blocks on or off per input, using low-rank gating~\cite{davis2013}, stochastic neuron estimators~\cite{bengio2013}, sequential routing paths~\cite{denoyer2014}, parameterized weight matrices~\cite{cho2014}, dynamic capacity allocation~\cite{almahairi2015}, and reinforcement-learning policies with sparsity penalties~\cite{bengio2015}. Eigen \textit{et al.}~\cite{eigen2013} also reported that routers tend to favor a few experts early in training and used a hard initial constraint, while~\cite{bengio2015} relied on three separate auxiliary penalty terms to regulate sparsity, diversity, and balance. Shazeer \textit{et al.}~\cite{shazeer2017} simplified this into end-to-end back-propagation with differentiable Noisy Top-$K$ gating and two $\mathrm{CV}^2$ balancing losses, embedding MoE layers between stacked recurrent layers.
+
+\subsection{Large-Scale Language Modeling and Modern Transformer-MoE}
+Early neural language modeling benchmarks such as the One Billion Word Corpus~\cite{chelba2013} showed steady perplexity drops from larger recurrent models trained with Adam~\cite{kingma2015} and residual skip connections~\cite{he2015}, culminating in massive LSTM architectures~\cite{jozefowicz2016}. Shazeer \textit{et al.}~\cite{shazeer2017} surpassed those dense baselines at a fraction of the per-step FLOPs, yet also surfaced a turning point at 131{,}072 experts on their 100B-word dataset. For reproducible single-GPU experimentation, WikiText-103~\cite{merity2017wikitext} became a standard benchmark, while Rau's PyTorch repository~\cite{rau2019moe} served as a common reference implementation of~\cite{shazeer2017}. Modern Transformer MoE systems re-examined balancing and expert granularity: DeepSeekMoE~\cite{dai2024deepseekmoe} combined always-active shared experts with fine-grained routed experts, and DeepSeek-V3~\cite{wang2024auxfree,deepseekv3} removed auxiliary balancing losses altogether via dynamic per-expert bias updates. Our study ties these threads together in a capacity-matched WikiText-103 comparison while isolating data starvation, auxiliary-loss variance, and depth-wise representation anisotropy.
+
+% ==========================================================================
+\section{Mathematical Formulation \& Upstream Audit}
+% ==========================================================================
+
+\subsection{Sparsely-Gated MoE Formulation}
+An MoE layer holds $N$ expert networks $\{E_1, \dots, E_N\}$ and a router $G: \mathbb{R}^{d} \to \mathbb{R}^{N}$. For a token vector $x \in \mathbb{R}^{d}$, its output is the weighted sum
+\begin{equation}
+    y = \sum_{i=1}^{N} G(x)_i E_i(x).
+    \label{eq:moe_out}
+\end{equation}
+In Noisy Top-$K$ gating~\cite{shazeer2017}, learned Gaussian jitter is added to the raw logits before selecting the top $k$ entries:
+\begin{align}
+    H(x)_i &= (x W_g)_i + \epsilon\,\mathrm{Softplus}\!\left((x W_{\mathrm{noise}})_i\right), \label{eq:noisy_logits} \\
+    G(x) &= \mathrm{Softmax}\!\left(\mathrm{KeepTopK}(H(x), k)\right), \label{eq:keep_topk}
+\end{align}
+where $\epsilon \sim \mathcal{N}(0, 1)$, and $\mathrm{KeepTopK}(v, k)_i$ keeps $v_i$ if it is among the $k$ largest values in $v$ and replaces all other entries with $-\infty$. Without pressure to spread traffic, favored experts get updated faster and attract even more tokens. Shazeer \textit{et al.} counter this feedback loop with two batch-level penalties added to $\mathcal{L}_{\mathrm{LM}}$:
+\begin{equation}
+\begin{aligned}
+    \mathcal{L}_{\mathrm{aux}} =\;& w_{\mathrm{imp}} \cdot \mathrm{CV}\!\left(\textstyle\sum_{x \in \mathcal{B}} G(x)\right)^2 \\
+    &+ w_{\mathrm{load}} \cdot \mathrm{CV}\!\left(\textstyle\sum_{x \in \mathcal{B}} P(x, \cdot)\right)^2,
+\end{aligned}
+    \label{eq:aux_loss}
+\end{equation}
+where $\mathrm{CV}(\cdot)$ is the standard deviation divided by the mean over batch $\mathcal{B}$. Because hard token counts are piecewise constant, $P(x, i)$ estimates the chance that logit $H(x)_i$ clears the $k$-th largest competitor in $H(x)$:
+\begin{equation}
+    P(x, i) = \Phi\!\left(\frac{(x W_g)_i - \mathrm{kth\_excluding}(H(x), k, i)}{\mathrm{Softplus}\!\left((x W_{\mathrm{noise}})_i\right)}\right),
+    \label{eq:prob_topk}
+\end{equation}
+with $\Phi(\cdot)$ as the standard normal CDF.
+
+\subsection{Signal-to-Offset Collapse Under Representation Anisotropy}
+Beyond the empirical comparison, our layer-wise diagnostics motivate a formal stability analysis of auxiliary-loss-free bias balancing.
+
+\begin{proposition}[Signal-to-Offset Bound]
+Let $x_t \in \mathbb{R}^{d}$ ($t \in \mathcal{B}$) be Pre-RMSNorm router inputs with $\|x_t\|_2 = c$, and let $u = \bar{x}/\|\bar{x}\|_2$ be the unit batch-centroid direction with $\bar{x} = \frac{1}{|\mathcal{B}|}\sum_t x_t$. Suppose token anisotropy satisfies $x_t^\top u \ge \rho c$ for some $\rho \in (0,1)$. Then for any router column $w_i \in \mathbb{R}^{d}$ and sigmoid affinity score $s_{t,i} = \sigma(w_i^\top x_t)$:
+\begin{equation}
+    \max_{t,t' \in \mathcal{B}} |s_{t,i} - s_{t',i}| \le \frac{c\,\|w_i\|_2}{4}\Big((1-\rho) + 2\sqrt{1-\rho^2}\Big).
+    \label{eq:prop1}
+\end{equation}
+\end{proposition}
+\begin{IEEEproof}
+Decompose each token orthogonally as $x_t = \alpha_t u + r_t$, where $\alpha_t = x_t^\top u \in [\rho c, c]$ and $r_t \perp u$. By the Pythagorean identity, $\|r_t\|_2 = \sqrt{c^2 - \alpha_t^2} \le c\sqrt{1-\rho^2}$. Using the $\frac{1}{4}$-Lipschitz constant of $\sigma(\cdot)$ and the Cauchy--Schwarz inequality,
+\begin{align*}
+|s_{t,i} - s_{t',i}|
+&\le \tfrac{1}{4}|w_i^\top(x_t - x_{t'})| \\
+&\le \tfrac{1}{4}\big(|\alpha_t - \alpha_{t'}|\,|w_i^\top u| + \|w_i\|_2(\|r_t\|_2 + \|r_{t'}\|_2)\big) \\
+&\le \tfrac{c\,\|w_i\|_2}{4}\big((1-\rho) + 2\sqrt{1-\rho^2}\big),
+\end{align*}
+completing the proof.
+\end{IEEEproof}
+
+\begin{corollary}[Fixed-$\gamma$ Stability Window]
+While the token-varying score spread shrinks as $\mathcal{O}(\sqrt{1-\rho^2})$ as $\rho \to 1$, the mean input norm satisfies $\|\bar{x}\|_2 \ge \rho c$, so static inter-expert offsets $|\sigma(\bar{x}^\top w_i) - \sigma(\bar{x}^\top w_j)|$ remain $\mathcal{O}(1)$ whenever $w_i, w_j$ differ along $u$. Consequently, for a fixed bias update rate $\gamma$, avoiding step-to-step batch oscillation requires $\gamma \ll \sigma_{\mathrm{tok}}(s_\ell)$, whereas correcting an initial offset requires cumulative drift $T\gamma$ comparable to that offset. Because deeper layers drive $\rho_\ell$ close to $1$ ($\rho_0 = 0.492$ vs.\ $\rho_5 = 0.932$ in Table~\ref{tab:anisotropy}), a single global $\gamma$ tuned for shallow layers overshoots in deep layers.
+\end{corollary}
+
+\noindent\textbf{Anisotropy-Adaptive Balancing (AA-ALF).} Guided by Corollary~1, we implement a standalone loss-free update rule (\texttt{experiments/aa\_alf\_moe.py}) that scales each layer's bias step by its live token-varying score dispersion $\hat{\sigma}_{\mathrm{tok},\ell,t} = \mathrm{mean}_i\,\mathrm{std}_t(s_{\ell,t,i})$ and smooths batch counts with an exponential moving average (EMA):
+\begin{align}
+    \hat{L}_{\ell,t} &= \beta\,\hat{L}_{\ell,t-1} + (1-\beta)\,L_{\ell,t}, \\
+    \gamma_{\ell,t} &= \mathrm{clip}\!\big(\kappa\,\hat{\sigma}_{\mathrm{tok},\ell,t},\,\gamma_{\min},\,\gamma_{\max}\big), \\
+    b_{\ell,i} &\leftarrow b_{\ell,i} + \gamma_{\ell,t}\,\mathrm{clip}\!\left(\frac{\bar{L}_{\ell,t} - \hat{L}_{\ell,t,i}}{\bar{L}_{\ell,t}},\, -1,\, 1\right),
+\end{align}
+followed by zero-centering $b_\ell \leftarrow b_\ell - \mathrm{mean}(b_\ell)$ outside autograd. This preserves $\mathcal{L}_{\mathrm{aux}} = 0$ and unbiased top-$k$ combination weights while automatically damping steps in anisotropic deep layers.
+
+\subsection{Reference Implementation Audit \& Vectorized Dispatch}
+While reading \texttt{davidmrau/mixture-of-experts} (\texttt{moe.py})~\cite{rau2019moe}, we spotted a bug relative to~\eqref{eq:keep_topk}--\eqref{eq:prob_topk}: the code calls $\mathrm{Softmax}$ on $H(x)$ \emph{before} taking the top-$k$, then feeds those post-softmax probabilities as cutoff thresholds inside \texttt{\_prob\_in\_top\_k} while comparing them directly to raw pre-softmax logits $(x W_g)_i$. Subtracting a $[0,1]$ probability from an unbounded logit skews the CDF gradient estimator in~\eqref{eq:prob_topk}.
+
+Our version (\texttt{experiments/moe\_layers.py}) runs $\mathrm{KeepTopK}$ before $\mathrm{Softmax}$ and evaluates $\mathrm{kth\_excluding}(H(x), k, i)$ in pre-softmax space. To avoid launching $N$ tiny kernels per layer, whenever expert traffic fits within our memory guard ($C_{\max} \le \max(4\bar{c}, 128)$ and $N \cdot C_{\max} \cdot d \le 16\times10^6$), we pack tokens into a $[N, C_{\max}, d]$ buffer where $C_{\max} = \max_i c_i$ (no dropped tokens) and run all experts in two batched matrix multiplies (\texttt{torch.bmm}). If routing collapses past that threshold, the layer falls back to looping only over non-empty experts. Checked against the reference loop at $N=16$ with intentionally empty experts, max error is $6.29\times10^{-9}$ forward and $1.19\times10^{-7}$ in the backward gradient. On Apple M5 MPS ($N=128$, $T=8{,}192$, $d=256$, $h=512$, $k=2$), per-layer forward+backward runtime drops from 322.2\,ms to 9.6\,ms ($33.6\times$).
+
+% ==========================================================================
+\section{Experimental Setup \& Capacity Matching}
+% ==========================================================================
+
+\subsection{Controlled Backbone Architecture}
+Every model uses the same 6-layer decoder-only Transformer ($d_{\mathrm{model}} = 256$, 4 heads, $d_{\mathrm{head}} = 64$, context 256) with Rotary Positional Embeddings (RoPE), Pre-RMSNorm, SiLU activations, causal scaled dot-product attention, tied GPT-2 BPE embeddings (50{,}257 tokens padded to 50{,}304), and $1/\sqrt{2L}$ output projection scaling on attention and FFN residual branches~\cite{he2015}. Active FFN hidden width is held at 1{,}024 per layer ($\approx$17.60M--17.80M active parameters):
+\begin{enumerate}
+    \item \textbf{\texttt{dense\_matched}:} One dense FFN with $d_{\mathrm{ff}} = 1{,}024$ (17.60M total, 17.60M active).
+    \item \textbf{\texttt{shazeer\_n8}, \texttt{n32}, \texttt{n64}, \texttt{n128}:} Noisy Top-2 routing ($k=2$) with $N \in \{8, 32, 64, 128\}$ experts at $d_{\mathrm{expert}} = 512$ ($2 \times 512 = 1{,}024$ active width). Gate and noise weights start at zero, with $w_{\mathrm{imp}} = w_{\mathrm{load}} = 0.1$. A collapse ablation (\texttt{shazeer\_n64\_noloss}) sets $w_{\mathrm{imp}} = w_{\mathrm{load}} = 0.0$.
+    \item \textbf{\texttt{deepseek\_n64eq}:} One always-active shared expert ($h = 256$) plus 127 fine-grained routed experts ($h = 256$, top-3 sigmoid gating, zero auxiliary loss). Biases update outside autograd using a zero-centered clipped proportional load error ($\gamma = 0.005$). Total FFN width is $(1 + 127) \times 256 = 32{,}768$ and active width is $(1 + 3) \times 256 = 1{,}024$, matching \texttt{shazeer\_n64} exactly (115.31M total, 17.79M active).
+\end{enumerate}
+
+\subsection{Training and Evaluation Protocol}
+We train on WikiText-103 (\texttt{raw-v1}: 119{,}085{,}169 train, 249{,}750 validation, and 286{,}178 test tokens)~\cite{merity2017wikitext} for 600 steps with batch size 32 and sequence length 256 (4{,}915{,}200 tokens per run, seed~$=42$). Each run uses AdamW~\cite{kingma2015} ($\beta_1 = 0.9$, $\beta_2 = 0.95$, weight decay 0.1 on non-embedding, non-norm, non-gate matrices; gradient clip 1.0), 60 warmup steps up to $10^{-3}$, cosine decay to $10^{-4}$, and \texttt{bfloat16} AMP on Apple M5 MPS (PyTorch 2.16.0). Validation runs every 150 steps over 30 disjoint batches (245{,}760 tokens, $98.4\%$ of the validation split). Test perplexity uses 34 disjoint batches (278{,}528 tokens, $97.3\%$ of the test split).
+
+% ==========================================================================
+\section{Empirical Results and Analysis}
+% ==========================================================================
+
+\begin{table*}[!t]
+\centering
+\caption{Complete Capacity-Matched WikiText-103 Evaluation (All 7 Runs, 4.92M Train Tokens/Run, Seed~$=42$)}
+\label{tab:main_results}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l r r c r r c c c c}
+\toprule
+\textbf{Model Variant} & \textbf{Total} & \textbf{Active} & \textbf{Tok/Expert} & \textbf{Val PPL ($\downarrow$)} & \textbf{Test PPL ($\downarrow$)} & \textbf{$\Delta$ vs.\ Dense} & \textbf{$\Delta$ vs.\ $N=64$} & \textbf{Max/Mean} & \textbf{Entropy} \\
+\midrule
+\texttt{dense\_matched}      & 17.60M  & 17.60M & ---           & 241.87 & 241.34 & baseline             & $-20.02$             & ---            & ---     \\
+\texttt{shazeer\_n8}         & 27.06M  & 17.62M & 1.23M         & 232.12 & 231.35 & $-9.99$ ($-4.14\%$)  & $-30.01$             & 1.01$\times$   & 0.99996 \\
+\texttt{shazeer\_n32}        & 64.88M  & 17.70M & 307K          & 246.84 & 246.61 & $+5.27$ ($+2.18\%$)  & $-14.75$             & 1.02$\times$   & 0.99997 \\
+\texttt{shazeer\_n64}        & 115.31M & 17.80M & 154K          & 260.93 & 261.36 & $+20.02$ ($+8.29\%$) & baseline             & 1.05$\times$   & 0.99987 \\
+\texttt{shazeer\_n128}       & 216.17M & 17.99M & 77K           & 283.96 & 285.06 & $+43.72$ ($+18.12\%$)& $+23.70$ ($+9.07\%$) & 1.05$\times$   & 0.99986 \\
+\texttt{shazeer\_n64\_noloss}& 115.31M & 17.80M & 154K (skewed) & 245.71 & 246.41 & $+5.07$ ($+2.10\%$)  & $-14.95$ ($-5.72\%$) & \textbf{18.16$\times$} & \textbf{0.55368} \\
+\textbf{\texttt{deepseek\_n64eq}} & \textbf{115.31M} & \textbf{17.79M} & \textbf{shared+routed} & \textbf{204.99} & \textbf{204.48} & \textbf{$-36.86$ ($-15.27\%$)} & \textbf{$-56.88$ ($-21.76\%$)} & \textbf{2.01$\times$} & \textbf{0.99712} \\
+\bottomrule
+\end{tabular}%
+}
+\\[3pt]
+\raggedright\footnotesize All 6 MoE runs achieved $0.0\%$ dead experts over the full 600-step training window (every expert received at least one token). Test perplexity is measured across 34 disjoint batches (278{,}528 tokens, $97.3\%$ of the WikiText-103 test split).
+\end{table*}
+
+\subsection{Excessive-Sparsity Inflection Point}
+Table~\ref{tab:main_results} lists parameter counts, per-expert token exposure, perplexity, and balance metrics across all 7 completed models. Fig.~\ref{fig:inflection} plots the full scaling curve alongside the no-loss ablation and DeepSeek-MoE/V3.
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{figures/fig1_sparsity_inflection.png}
+    \caption{WikiText-103 test perplexity versus expert count $N \in \{8,32,64,128\}$ at fixed active capacity ($\approx$17.6M--18.0M active parameters). Sparse routing beats dense by 9.99 PPL at $N=8$, then degrades monotonically through $N=128$ (285.06). At $N=64$ capacity (115.31M), \texttt{deepseek\_n64eq} reaches 204.48 ($-56.88$ vs.\ \texttt{shazeer\_n64}).}
+    \label{fig:inflection}
+\end{figure}
+
+Moving from \texttt{dense\_matched} (17.60M) to \texttt{shazeer\_n8} (27.06M total, 17.62M active) cuts test perplexity by 9.99 points (241.34 to 231.35, $-4.14\%$). Adding more experts under the same 4.92M-token budget hurts monotonically: \texttt{shazeer\_n32} climbs to 246.61 ($+15.26$ vs.\ $N=8$), \texttt{shazeer\_n64} reaches 261.36 ($+30.01$ vs.\ $N=8$), and \texttt{shazeer\_n128} hits 285.06 ($+53.71$ vs.\ $N=8$; $+43.72$ worse than dense). Even at small scale, sparse capacity only pays off while each expert sees enough data.
+
+\subsection{Why High $N$ Degrades: Data Starvation, Aux Loss, and No-Loss Collapse}
+The regression from $N=8$ to $N=128$ did not come from dropped or collapsed experts: across all six layers, dead experts stayed at $0.0\%$, max/mean load stayed between $1.01\times$ and $1.05\times$, and normalized entropy stayed between 0.99986 and 0.99997 (Table~\ref{tab:telemetry} and Fig.~\ref{fig:load_dist}).
+
+\begin{table*}[!t]
+\centering
+\caption{Per-Expert Data Density, Auxiliary Loss, and Load-Balance Telemetry (All 6 MoE Runs)}
+\label{tab:telemetry}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l r r r r r r r r}
+\toprule
+\textbf{Model} & \textbf{Exp.\ FFN Params} & \textbf{Tok/Expert} & \textbf{Tok/Exp.\ Param} & \textbf{Peak Aux} & \textbf{Final Aux} & \textbf{CV$^2$(Imp.)} & \textbf{CV$^2$(Load)} & \textbf{Norm.\ Entropy} \\
+\midrule
+\texttt{shazeer\_n8}          & 262{,}144 & 1{,}228{,}800 & 4.69 & 0.00141 & 0.00072 & 0.00058 & 0.00017 & 0.99996 \\
+\texttt{shazeer\_n32}         & 262{,}144 &    307{,}200 & 1.17 & 0.00281 & 0.00151 & 0.00113 & 0.00020 & 0.99997 \\
+\texttt{shazeer\_n64}         & 262{,}144 &    153{,}600 & 0.59 & 0.00446 & 0.00231 & 0.00300 & 0.00107 & 0.99987 \\
+\texttt{shazeer\_n128}        & 262{,}144 &     76{,}800 & 0.29 & 0.00627 & 0.00315 & 0.00295 & 0.00134 & 0.99986 \\
+\texttt{shazeer\_n64\_noloss} & 262{,}144 & 153{,}600 (avg) & 0.59 & 0.00000 & 0.00000 & 11.73905 & 10.22999 & 0.55368 \\
+\texttt{deepseek\_n64eq}      & 131{,}072 & shared+routed & ---  & 0.00000 & 0.00000 & 0.07129 & 0.03490 & 0.99712 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{figures/fig3_aux_loss_and_imbalance.png}
+    \caption{(A) Auxiliary balancing loss across 600 steps for $N \in \{8,32,64,128\}$ (peak rises $4.4\times$). (B) Empirical max/mean expert load ratio across all six MoE models: \texttt{shazeer\_n64\_noloss} collapses to $18.16\times$, whereas \texttt{deepseek\_n64eq} holds $2.01\times$ with zero auxiliary loss.}
+    \label{fig:aux_loss}
+\end{figure}
+
+\begin{figure*}[!t]
+    \centering
+    \includegraphics[width=0.78\textwidth]{figures/fig4_layer0_load_distribution.png}
+    \caption{Layer-0 empirical token share over 600 steps comparing balanced \texttt{shazeer\_n64} ($1.05\times$, $H=1.000$), collapsed \texttt{shazeer\_n64\_noloss} ($18.16\times$, $H=0.554$), and auxiliary-loss-free \texttt{deepseek\_n64eq} ($2.01\times$, $H=0.997$).}
+    \label{fig:load_dist}
+\end{figure*}
+
+Two effects drive the $N=8 \to 128$ regression. First, each Shazeer expert holds $2 \times 256 \times 512 = 262{,}144$ FFN weights. Splitting 4.92M tokens with $k=2$ leaves each expert with 4.69 tokens per weight at $N=8$, 1.17 at $N=32$, 0.59 at $N=64$, and just 0.29 at $N=128$ (a $16\times$ drop in exposure). Second, dividing a batch of $8{,}192$ tokens across more experts amplifies finite-sample variance: mean $\mathrm{CV}^2(\mathrm{Load})$ grows $7.9\times$ ($0.00017 \to 0.00134$) and peak auxiliary loss grows $4.4\times$ ($0.00141 \to 0.00627$).
+
+The \texttt{shazeer\_n64\_noloss} ablation ($w_{\mathrm{imp}}=w_{\mathrm{load}}=0$) confirms this tension directly. Without balancing penalties, traffic collapses sharply ($\mathrm{max/mean} = 18.16\times$, echoing $17.80\times$ in Table~6 of~\cite{shazeer2017}; $\mathrm{CV}^2(\mathrm{Load}) = 10.23$; normalized entropy drops to 0.554). Yet its test perplexity \emph{improves} by 14.95 points over balanced \texttt{shazeer\_n64} (246.41 vs.\ 261.36). Under severe per-expert data starvation, forcing uniform load with $\mathrm{CV}^2$ penalties actively hurts language modeling compared to letting the router concentrate tokens onto fewer, better-trained experts.
+
+\begin{table*}[!t]
+\centering
+\caption{Complete 600-Step Validation Perplexity (and Final Test PPL) Trajectory Across All 7 Models (Seed~$=42$)}
+\label{tab:trajectory}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{r c c c c c c c}
+\toprule
+\textbf{Step} & \textbf{\texttt{dense\_matched}} & \textbf{\texttt{shazeer\_n8}} & \textbf{\texttt{shazeer\_n32}} & \textbf{\texttt{shazeer\_n64}} & \textbf{\texttt{shazeer\_n128}} & \textbf{\texttt{shazeer\_n64\_noloss}} & \textbf{\texttt{deepseek\_n64eq}} \\
+\midrule
+150  & 467.37 & 482.30 & 526.98 & 557.65 & 628.76 & 530.42 & \textbf{418.50} \\
+300  & 316.10 & 311.27 & 334.77 & 353.25 & 390.29 & 333.19 & \textbf{276.95} \\
+450  & 261.73 & 253.59 & 270.54 & 286.06 & 312.24 & 268.61 & \textbf{224.70} \\
+600  & 241.87 & 232.12 & 246.84 & 260.93 & 283.96 & 245.71 & \textbf{204.99} \\
+\midrule
+\textbf{Test} & \textbf{241.34} & \textbf{231.35} & \textbf{246.61} & \textbf{261.36} & \textbf{285.06} & \textbf{246.41} & \textbf{204.48} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\begin{figure*}[!t]
+    \centering
+    \includegraphics[width=0.78\textwidth]{figures/fig2_training_convergence.png}
+    \caption{(A) Complete 600-step validation perplexity across all 7 models. (B) Training cross-entropy loss (steps 75--600). \texttt{deepseek\_n64eq} leads every model immediately after warmup and finishes at 204.48 test PPL.}
+    \label{fig:convergence}
+\end{figure*}
+
+\subsection{Deep-Layer Anisotropy in Auxiliary-Loss-Free Routing}
+In early tests of bias-based balancing without any $\mathrm{CV}^2$ penalty ($w_{\mathrm{imp}} = w_{\mathrm{load}} = 0$), Layers~3--5 collapsed on the very first steps while Layer~0 stayed spread out. Measuring hidden states at step~12 showed why: average cosine similarity between a token and the batch centroid jumped from 0.492 in Layer~0 to 0.932 in Layer~5. Once almost every token points in the same direction, token-level score variation shrinks ($\mathrm{std} = 0.0068$), well below the static offset between experts ($\mathrm{std} = 0.0201$). Large bias corrections ($\gamma = 0.02$ at $w_{\mathrm{std}} = 0.005$) then swing whole batches from one expert to another each step.
+
+\begin{table}[!t]
+\centering
+\caption{Effect of GPT-2 Residual Scaling ($1/\sqrt{2L}$) on Auxiliary-Loss-Free Initialization (6 Layers $\times$ 127 Routed Experts)}
+\label{tab:anisotropy}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{l c c c c}
+\toprule
+\textbf{Init Condition} & \textbf{L0 $\cos$} & \textbf{L5 $\cos$} & \textbf{Step-0 Max/Mean} & \textbf{Dead} \\
+\midrule
+Unscaled Projections & 0.492$^\dagger$ & 0.932$^\dagger$ & 5.55$\times$--16.50$\times$ & 2\,/\,762 \\
+Scaled ($1/\sqrt{2L}$) & --- & --- & 3.49$\times$--5.51$\times$ & 0\,/\,762 \\
+\bottomrule
+\end{tabular}
+\\[2pt]
+\raggedright\scriptsize $^\dagger$Measured at step~12 ($w_{\mathrm{std}}=0.005$). Scaled diagnostic used $w_{\mathrm{std}}=0.020$.
+\end{table}
+
+Applying GPT-2 residual scaling ($1/\sqrt{2L}$) uniformly across all models kept residual stream growth in check, cut step-0 peak load imbalance roughly threefold, and cleared every dead expert across the 762 routed experts (Table~\ref{tab:anisotropy}).
+
+\subsection{DeepSeek-MoE/V3 vs.\ Shazeer-2017 at Exact 115.31M Capacity}
+Table~\ref{tab:trajectory} and Fig.~\ref{fig:convergence} compare the full 600-step trajectories across all 7 models. Matched to \texttt{shazeer\_n64} at 115.31M total parameters and $\approx$17.8M active compute, \texttt{deepseek\_n64eq} finishes at \textbf{204.48 test PPL}: 56.88 points below \texttt{shazeer\_n64} (261.36, $-21.76\%$), 41.93 below \texttt{shazeer\_n64\_noloss} (246.41), 36.86 below \texttt{dense\_matched} (241.34, $-15.27\%$), and 26.87 below even the best Shazeer sweep point \texttt{shazeer\_n8} (231.35). Unlike \texttt{shazeer\_n64\_noloss}, it achieves this gain while keeping load balance $9\times$ tighter ($2.01\times$ vs.\ $18.16\times$, entropy 0.99712 vs.\ 0.55368) and $0.0\%$ dead experts.
+
+% ==========================================================================
+\section{Limitations and Future Work}
+% ==========================================================================
+\begin{enumerate}
+    \item \textbf{Multi-seed and second-dataset validation:} Current numbers use seed~$42$ on WikiText-103 (4.92M tokens). We provide a streaming FineWeb-Edu loader (\texttt{prepare\_second\_dataset.py}), a multi-seed aggregator with paired $t$-tests (\texttt{aggregate\_multiseed.py}), and a turnkey GPU notebook (\texttt{tnnls\_colab\_runner.ipynb}) to replicate all 7 models across seeds $\{42, 123, 2024\}$ on both corpora.
+    \item \textbf{Factorized ablations and AA-ALF evaluation:} Running the single-factor ablations (shared expert only, fine-grained routing only, loss-free bias only) alongside \texttt{AA-ALF} across depths $L \in \{6, 12\}$ will isolate each mechanism and directly test Corollary~1 against fixed-$\gamma$ balancing.
+\end{enumerate}
+
+% ==========================================================================
+\section{Conclusion}
+% ==========================================================================
+Across 7 completed WikiText-103 runs with matched active compute, classic Noisy Top-2 routing peaked at $N=8$ ($-9.99$ test PPL vs.\ dense) and degraded monotonically through $N=128$ (285.06). Routing logs rule out dead experts ($0.0\%$) and point to per-expert data starvation (0.29 tokens/parameter at $N=128$) and a $4.4\times$ surge in peak auxiliary loss. Dropping the balancing loss at $N=64$ triggers $18.16\times$ load collapse yet lowers test PPL by 14.95 points (246.41), confirming that uniformizing penalties hurt starved experts. In auxiliary-loss-free balancing, deep-layer anisotropy ($\cos_{\mathrm{mean}} = 0.932$) drove early collapse until $1/\sqrt{2L}$ scaling restored 0\,/\,762 dead experts at step~0. Combining shared experts, fine-grained routing, and loss-free bias updates (\texttt{deepseek\_n64eq}) cut test PPL by 56.88 points vs.\ \texttt{shazeer\_n64} (204.48 vs.\ 261.36) at $2.01\times$ load balance.
+
+\balance
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

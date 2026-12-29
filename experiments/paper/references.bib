@@ -1,0 +1,193 @@
+% ---- Core modern references ----
+@inproceedings{shazeer2017,
+  author    = {Noam Shazeer and Azalia Mirhoseini and Krzysztof Maziarz and Andy Davis and Quoc Le and Geoffrey Hinton and Jeff Dean},
+  title     = {Outrageously Large Neural Networks: The Sparsely-Gated Mixture-of-Experts Layer},
+  booktitle = {Proceedings of the International Conference on Learning Representations (ICLR)},
+  year      = {2017},
+  eprint    = {1701.06538},
+  archivePrefix = {arXiv}
+}
+
+@inproceedings{dai2024deepseekmoe,
+  author    = {Damai Dai and Chengqi Deng and Chenggang Zhao and R. X. Xu and Huazuo Gao and Deli Chen and Jiashi Li and Wangding Zeng and Xingkai Yu and Y. Wu and Zhenda Xie and Y. K. Li and Panpan Huang and Fuli Luo and Chong Ruan and Zhifang Sui and Wenfeng Liang},
+  title     = {{DeepSeekMoE}: Towards Ultimate Expert Specialization in Mixture-of-Experts Language Models},
+  booktitle = {Proceedings of the Annual Meeting of the Association for Computational Linguistics (ACL)},
+  pages     = {1280--1297},
+  year      = {2024},
+  eprint    = {2401.06066},
+  archivePrefix = {arXiv}
+}
+
+@article{wang2024auxfree,
+  author  = {Lean Wang and Huazuo Gao and Chenggang Zhao and Xu Sun and Damai Dai},
+  title   = {Auxiliary-Loss-Free Load Balancing Strategy for Mixture-of-Experts},
+  journal = {arXiv preprint arXiv:2408.15664},
+  year    = {2024}
+}
+
+@article{deepseekv3,
+  author  = {{DeepSeek-AI}},
+  title   = {{DeepSeek-V3} Technical Report},
+  journal = {arXiv preprint arXiv:2412.19437},
+  year    = {2024}
+}
+
+@inproceedings{merity2017wikitext,
+  author    = {Stephen Merity and Caiming Xiong and James Bradbury and Richard Socher},
+  title     = {Pointer Sentinel Mixture Models},
+  booktitle = {Proceedings of the International Conference on Learning Representations (ICLR)},
+  year      = {2017},
+  eprint    = {1609.07843},
+  archivePrefix = {arXiv}
+}
+
+@misc{rau2019moe,
+  author       = {David Rau},
+  title        = {Sparsely-gated Mixture-of-Experts {PyTorch} Implementation},
+  howpublished = {\url{https://github.com/davidmrau/mixture-of-experts}},
+  year         = {2019}
+}
+
+% ---- Classic MoE & conditional computation references (from Shazeer et al., 2017 PDF) ----
+@article{jacobs1991,
+  author  = {Robert A. Jacobs and Michael I. Jordan and Steven J. Nowlan and Geoffrey E. Hinton},
+  title   = {Adaptive Mixtures of Local Experts},
+  journal = {Neural Computation},
+  year    = {1991}
+}
+
+@article{jordan1994,
+  author  = {Michael I. Jordan and Robert A. Jacobs},
+  title   = {Hierarchical Mixtures of Experts and the {EM} Algorithm},
+  journal = {Neural Computation},
+  year    = {1994}
+}
+
+@inproceedings{tresp2001,
+  author    = {Volker Tresp},
+  title     = {Mixtures of {Gaussian} Processes},
+  booktitle = {Advances in Neural Information Processing Systems (NIPS)},
+  year      = {2001}
+}
+
+@article{collobert2002,
+  author  = {Ronan Collobert and Samy Bengio and Yoshua Bengio},
+  title   = {A Parallel Mixture of {SVMs} for Very Large Scale Problems},
+  journal = {Neural Computation},
+  year    = {2002}
+}
+
+@inproceedings{rasmussen2002,
+  author    = {Carl Edward Rasmussen and Zoubin Ghahramani},
+  title     = {Infinite Mixtures of {Gaussian} Process Experts},
+  booktitle = {Advances in Neural Information Processing Systems (NIPS)},
+  year      = {2002}
+}
+
+@article{shahbaba2009,
+  author  = {Babak Shahbaba and Radford Neal},
+  title   = {Nonlinear Models Using {Dirichlet} Process Mixtures},
+  journal = {Journal of Machine Learning Research (JMLR)},
+  year    = {2009}
+}
+
+@inproceedings{yao2009,
+  author    = {Bangpeng Yao and Dirk Walther and Diane Beck and Li Fei-Fei},
+  title     = {Hierarchical Mixture of Classification Experts Uncovers Interactions Between Brain Regions},
+  booktitle = {Advances in Neural Information Processing Systems (NIPS)},
+  year      = {2009}
+}
+
+@article{bengio2013,
+  author  = {Yoshua Bengio and Nicholas L{\'e}onard and Aaron Courville},
+  title   = {Estimating or Propagating Gradients Through Stochastic Neurons for Conditional Computation},
+  journal = {arXiv preprint arXiv:1308.3432},
+  year    = {2013}
+}
+
+@article{chelba2013,
+  author  = {Ciprian Chelba and Tomas Mikolov and Mike Schuster and Qi Ge and Thorsten Brants and Phillipp Koehn and Tony Robinson},
+  title   = {One Billion Word Benchmark for Measuring Progress in Statistical Language Modeling},
+  journal = {arXiv preprint arXiv:1312.3005},
+  year    = {2013}
+}
+
+@article{eigen2013,
+  author  = {David Eigen and Marc'Aurelio Ranzato and Ilya Sutskever},
+  title   = {Learning Factored Representations in a Deep Mixture of Experts},
+  journal = {arXiv preprint arXiv:1312.4314},
+  year    = {2013}
+}
+
+@article{davis2013,
+  author  = {Andrew Davis and Itamar Arel},
+  title   = {Low-Rank Approximations for Conditional Feedforward Computation in Deep Neural Networks},
+  journal = {arXiv preprint arXiv:1312.4461},
+  year    = {2013}
+}
+
+@article{cho2014,
+  author  = {Kyunghyun Cho and Yoshua Bengio},
+  title   = {Exponentially Increasing the Capacity-to-Computation Ratio for Conditional Computation in Deep Learning},
+  journal = {arXiv e-prints},
+  month   = jun,
+  year    = {2014}
+}
+
+@article{denoyer2014,
+  author  = {Ludovic Denoyer and Patrick Gallinari},
+  title   = {Deep Sequential Neural Network},
+  journal = {arXiv preprint arXiv:1410.0510},
+  year    = {2014}
+}
+
+@inproceedings{kingma2015,
+  author    = {Diederik P. Kingma and Jimmy Ba},
+  title     = {Adam: A Method for Stochastic Optimization},
+  booktitle = {Proceedings of the International Conference on Learning Representations (ICLR)},
+  year      = {2015}
+}
+
+@inproceedings{he2015,
+  author    = {Kaiming He and Xiangyu Zhang and Shaoqing Ren and Jian Sun},
+  title     = {Deep Residual Learning for Image Recognition},
+  booktitle = {Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR)},
+  year      = {2015}
+}
+
+@article{almahairi2015,
+  author  = {Amjad Almahairi and Nicolas Ballas and Tim Cooijmans and Yin Zheng and Hugo Larochelle and Aaron Courville},
+  title   = {Dynamic Capacity Networks},
+  journal = {arXiv e-prints},
+  month   = nov,
+  year    = {2015}
+}
+
+@article{bengio2015,
+  author  = {Emmanuel Bengio and Pierre-Luc Bacon and Joelle Pineau and Doina Precup},
+  title   = {Conditional Computation in Neural Networks for Faster Models},
+  journal = {arXiv preprint arXiv:1511.06297},
+  year    = {2015}
+}
+
+@article{jozefowicz2016,
+  author  = {Rafal Jozefowicz and Oriol Vinyals and Mike Schuster and Noam Shazeer and Yonghui Wu},
+  title   = {Exploring the Limits of Language Modeling},
+  journal = {arXiv preprint arXiv:1602.02410},
+  year    = {2016}
+}
+
+@misc{garmash2016,
+  author = {Ekaterina Garmash and Christof Monz},
+  title  = {Ensemble Learning for Multi-Source Neural Machine Translation},
+  note   = {Technical report},
+  year   = {2016}
+}
+
+@article{aljundi2016,
+  author  = {Rahaf Aljundi and Punarjay Chakravarty and Tinne Tuytelaars},
+  title   = {Expert Gate: Lifelong Learning with a Network of Experts},
+  journal = {CoRR},
+  volume  = {abs/1611.06194},
+  year    = {2016}
+}

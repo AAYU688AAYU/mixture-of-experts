@@ -1,5 +1,6 @@
 # Datasets & caches
 experiments/data/
+experiments/checkpoints/
 *.bin
 *.pt
 *.pth
@@ -15,3 +16,4 @@ venv/
 # OS / Editor
 .DS_Store
 .ipynb_checkpoints/
+
